@@ -1,0 +1,15 @@
+# Article rebuild (required)
+pandas>=2.2
+numpy>=1.26
+pyarrow>=14.0
+
+# Full measurement pipeline
+torch>=2.8
+scikit-learn
+tqdm
+umap-learn
+holidays
+
+# Provided by the TiRex-2 model environment; install the matching wheels there.
+# tirex-2
+# flashrnn

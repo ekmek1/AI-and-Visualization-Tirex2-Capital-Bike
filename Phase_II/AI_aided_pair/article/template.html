@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What the model knows, and what it uses — TiRex-2 on bike-share demand</title>
+<meta name="description" content="A mechanistic audit of a zero-shot time-series foundation model, and of the AI-generated story that got it wrong.">
+<link rel="icon" href="data:,">
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<div id="progress"></div>
+<div id="tooltip"></div>
+
+<nav class="toc" aria-label="Contents">
+  <a href="#abstract">Abstract</a>
+  <a href="#s2">1 &middot; One week at a time</a>
+  <a href="#s4">2 &middot; Rain barely moves it</a>
+  <a href="#s8">3 &middot; Where errors live</a>
+  <a href="#really">4 &middot; The black-box signature</a>
+  <a href="#s1">5 &middot; The story we almost told</a>
+  <a href="#s3">6 &middot; Knowing vs using</a>
+  <a href="#s5">7 &middot; Where rain fades</a>
+  <a href="#xlstm">&middot; What it remembers</a>
+  <a href="#s6">8 &middot; Attention &ne; influence</a>
+  <a href="#s7">9 &middot; Failure modes?</a>
+  <a href="#iml">&middot; What the output uses</a>
+  <a href="#s9">10 &middot; Verification ledger</a>
+  <a href="#s10">11 &middot; AI-assisted research</a>
+  <a href="#explore">Explore</a>
+  <a href="#methods">Methods</a>
+</nav>
+
+<header class="masthead">
+  <div class="kicker">Vis4AI · AI4Vis — JKU Linz · WS 2026/27</div>
+  <h1>What the model knows, and what it uses</h1>
+  <p class="dek">A mechanistic audit of a zero-shot time-series foundation model on six years of
+    bike-share demand — and of the AI-generated story that got it wrong.</p>
+  <div class="byline">
+    <span><b>Jurassic Bikes</b> · AI-aided pair</span>
+    <span>Model <b>NX-AI/TiRex-2</b></span>
+    <span>Data <b>Capital Bikeshare + Open-Meteo</b>, 2020–2026</span>
+    <span>Reading time <b>~18 min</b></span>
+  </div>
+</header>
+
+<main>
+
+<!-- ==================================================================== -->
+<section class="prose" id="abstract">
+  <p class="lead">Zero-shot forecasters are usually judged by their error. This article asks a
+  narrower, more mechanical question: <em>which parts of the input does the model represent, and
+  which parts does it actually use?</em></p>
+
+  <p>We open TiRex-2 — a 12-block, 512-dimensional xLSTM foundation model — on hourly bike-share
+  demand and measure it at four levels: <em>representation</em> (what is linearly decodable),
+  <em>causality</em> (what changes the forecast when a channel is ablated), <em>memory</em> (what
+  the recurrent cells retain), and <em>output dependence</em> (PDP, ICE and exact Shapley
+  values). The answers do not line up.</p>
+
+  <p>Rain presence is strongly decodable early (AUC <b>0.940</b>) and weakens to <b>0.65</b> by block nine. The weekend follows the opposite trajectory: <b>0.49</b> at the input,
+  <b>0.996</b> at block nine — and the forecast still misses the weekend shape by up to
+  <b>+90 rides/hour</b>. Temperature is encoded and used; precipitation and holiday are represented but barely used by the output. The model's rain response stays within about <b>1 ride/hour</b> of zero, while the
+  adjusted direct demand decline is about <b>100-135 rides/hour</b> at 1-10 mm/h. Above 10 mm/h
+  the data are sparse. Over the well-sampled range the shortfall is roughly
+  <b>100-160 times</b>. The representation knows much more than the forecast
+  acts on.</p>
+
+  <div class="stats">
+    <div class="stat"><div class="num">0.94 <small>→</small> 0.65</div>
+      <div class="label">Rain decodability, block 1 → block 9</div></div>
+    <div class="stat green"><div class="num">0.49 <small>→</small> 0.996</div>
+      <div class="label">Weekend decodability, input → block 9</div></div>
+    <div class="stat red"><div class="num">100-160×</div>
+      <div class="label">How much weaker the model's rain response is, 1-10 mm/h</div></div>
+  </div>
+
+  <p>A methodological thread runs through the article. Four of the project's original mechanistic
+  claims failed replication: a 32-hour “boxcar filter” that does not exist, a “patch-seam”
+  effect that is a calendar confound, a Monday under-prediction with the wrong sign, and eleven
+  “behavioural clusters” that are season. All four were produced by a generative model and
+  looked convincing. We report them because the failure patterns are the most transferable
+  result of the AI-assisted track.</p>
+
+  <p>Opening the cells adds the missing mechanism. The long memory lives in the <b>mLSTM</b>
+  blocks (forget gates 0.91–0.99, effective horizons of weeks to months); the <b>sLSTM</b>
+  blocks reset every ~62 hours. A perturbed future token propagates strictly backwards through
+  the reverse pass, and an exact Shapley decomposition over the four covariate branches puts
+  <b>73.7%</b> of the attribution on temperature, <b>22.7%</b> on past humidity, <b>2.3%</b> on rain and
+  <b>1.3%</b> on holidays.</p>
+
+  <p>Zooming out, the model is a <b>calendar template with a thermometer</b>: future weather adds
+  only 0.6 percentage points of forecast variance, the interval width tracks demand rather than
+  difficulty, and
+  holidays split into two opposite sub-clusters — Thanksgiving over-predicted by 288 rides/hour,
+  July 4 under-predicted by 76.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="start">
+  <div class="note">
+    <b>New to TiRex, bike-share forecasting, or interpretability?</b>
+    <p style="margin:8px 0 6px"><b>Forecast window.</b> The model sees 2,048 hourly observations
+    (about 85 days) of ride counts and past humidity, plus the next week's weather and holiday
+    calendar. It predicts 168 hourly ride counts. "Zero-shot" means it was not trained on this
+    city. The model compresses time into 32-hour <b>tokens</b> and processes them through 12
+    <b>blocks</b> (layers).</p>
+    <p style="margin:6px 0"><b>Probe.</b> A simple model trained on the network's internal numbers.
+    If it can predict rain, the information is present. High score = the information is there;
+    it does not mean the forecast uses it.</p>
+    <p style="margin:6px 0"><b>Ablation.</b> Switch one input off and see whether the forecast
+    changes. This measures use, not presence.</p>
+    <p style="margin:6px 0"><b>Patching.</b> Run the model twice, once with rain and once without,
+    then swap the rain message at one block. If the forecast follows the swapped message, that
+    block still cares about rain.</p>
+    <p style="margin:6px 0"><b>PDP and ICE.</b> Partial dependence is the average forecast when one
+    input is set to a value. ICE shows the same experiment for each individual week.</p>
+    <p style="margin:6px 0 0"><b>Shapley.</b> A fair split of one forecast among its inputs,
+    averaged over every order in which the inputs could be added.</p>
+    <p style="margin:6px 0 0"><b>Phase I / Phase II.</b> Phase I is the black-box audit (errors,
+    scores, calibration). Phase II opens the model (probes, patching, memory, attention, PDP,
+    Shapley).</p>
+  </div>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s2">
+  <h2><span class="secnum">1</span>What the model sees</h2>
+  <h3>One week in, one week out</h3>
+
+  <p>TiRex-2 is a <b>zero-shot forecaster</b>: it was not trained on this bike-share system.
+  We give it the previous <b>2,048 hourly observations</b> - about 85 days of ride counts, past
+  humidity, and the weather and holiday calendar for the coming week. It returns a full week of
+  hourly forecasts, with nine quantiles per hour. The middle quantile is the blue line below; the
+  shaded band is the 10th to 90th percentile.</p>
+
+  <p>Each example week is a real window from <b>2020 to 2026</b>. Some weeks are almost perfect.
+  Others miss by hundreds of rides, and the band collapses at the same moment. Those are the weeks
+  worth explaining.</p>
+</section>
+
+<figure class="wide" id="fig-hero">
+  <div class="fig-head"><span class="fig-num">Figure 1</span>
+    <h3>One week at a time: forecast, interval, and rain</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="hero-controls"></div>
+    <div id="hero-chart"></div>
+  </div>
+  <figcaption><b>Forecast explorer.</b> The dark line is what actually happened; the blue line is
+    the model's median forecast; the band is its 80% interval. Teal bars are hourly rain. Use the
+    year menu, the window slider or the presets to move through 41 example weeks from 2020 to 2026.
+    The header gives the full dates, including the year.</figcaption>
+</figure>
+
+<section class="prose">
+  <div class="note">
+    <b>What is a forecast window?</b> One window = 2,048 hours of history plus a 168-hour future.
+    The model never sees the future ride counts; it sees the future weather and holiday calendar.
+    We score the week it predicted against what actually happened.
+  </div>
+
+  <p>Before opening the model, notice the shape of the errors. The model is not uniformly bad:
+  it tracks the weekly rhythm well, then misses particular weather and calendar events. The rest
+  of the article asks which internal mechanism produces each failure.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s4">
+  <h2><span class="secnum">2</span>Rain barely moves the forecast</h2>
+  <h3>A real response, about a hundred times too weak</h3>
+
+  <p>If rain matters, the forecast should fall when the sky opens. It barely moves. Phase I
+  concluded that the model "ignores rain"; the truth is more precise. The model does respond to
+  future rain, but the response is tiny and saturates almost immediately.</p>
+
+  <p>Choose a rain rate below. The two bars compare the <em>observed</em> direct demand decline
+  with the <em>model's</em> forecast change. At 1-10 mm/h the adjusted data fall by roughly
+  <b>100-135 rides per hour</b>; the model moves by about one. Above 10 mm/h the observed bins
+  are sparse, so the high-rain plateau is not a precise anchor. The observed curve is steep at
+  low rain and then flattens; a single linear slope hides that shape. Over the well-sampled range
+  the model is roughly <b>100-160 times</b> too weak.</p>
+</section>
+
+<figure class="wide" id="fig-rain">
+  <div class="fig-head"><span class="fig-num">Figure 2</span>
+    <h3>Rain: what the data do, and what the model does</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="rain-controls"></div>
+    <div id="rain-chart"></div>
+  </div>
+  <figcaption><b>Pick a rain rate.</b> Top: adjusted direct demand decline by rain bin (teal
+    dots, 95% CI), controlling for hour, weekday, month, year, temperature, humidity and holiday.
+    Bottom: the model's 40-window partial dependence (amber), with a 95% CI for the mean. Right:
+    the values and ratio at the selected rate. At 1-10 mm/h the observed decline is about
+    <b>100-135 rides/hour</b>; the model moves by about <b>-1 ride/hour</b>. The 10+ bin has only
+    56 hours and a wide interval, so read the high-rain plateau as approximate. The model reacts
+    in the right direction, but the gain is far too small.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>The curve is not a smoothing artefact. A separate frequency sweep (in the ledger) rules out
+  the old "32-hour boxcar" explanation: a 3-hour target sine passes with gain 0.97, and the rain
+  response is flat from 3 to 168 hours. The tokenizer keeps every 32-hour value and the output head
+  reconstructs every hour inside a patch.</p>
+
+  <div class="note">
+    <b>An upper bound.</b> These experiments give the model <em>observed</em> future weather, not a
+    weather forecast. It has more information than it would have in deployment, so the measured
+    attenuation is a lower bound on the real failure.
+  </div>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s8">
+  <h2><span class="secnum">3</span>What the forecast gets wrong</h2>
+  <h3>Where the errors live</h3>
+
+  <p>A Phase I-style look at the same 55,440 forecasts gives a clear picture before we open the
+  model. The routine workday cycle is strong: demand has a morning and an evening peak, and the forecast follows both. The failures
+  are in the exceptions. Relative error is highest when volume is lowest; absolute error peaks at the
+  evening rush; 80% coverage is lowest at the busiest hours, even though the band is widest there. Rain and holidays then make
+  everything worse.</p>
+</section>
+
+<figure class="wide" id="fig-profile">
+  <div class="fig-head"><span class="fig-num">Figure 3</span>
+    <h3>The daily rhythm is easy; the anomalies are not</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="profile-controls"></div>
+    <div id="profile-chart"></div>
+  </div>
+  <figcaption><b>Hour-of-day behavior on 55,440 hourly forecasts.</b> Pick all days, weekdays,
+    weekends or holidays. (a) Mean demand follows the selected day-type rhythm: two workday peaks,
+    a late-morning weekend plateau, a broad holiday midday plateau. (b) Relative error (WAPE) is
+    highest at night, when the denominator is small. (c) Absolute error (MAE) peaks at the evening
+    rush.
+    (d) The 80% interval is under-covered at the busiest hours. Hover any point for the exact
+    value.</figcaption>
+</figure>
+
+<figure class="wide" id="fig-regimes">
+  <div class="fig-head"><span class="fig-num">Figure 4</span>
+    <h3>Error regimes: day type, weather, and calibration</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="regime-controls"></div>
+    <div id="regime-chart"></div>
+  </div>
+  <figcaption><b>Where the failures concentrate.</b> (a) Holidays are a different regime.
+    (b) Rain, heavy rain and snow break the forecast; coverage falls with severity. The snow and
+    heavy-rain bins are small (464 and 55 hours), so read them descriptively. (c) The weekend error
+    is a shape error: late mornings are too low, and 3-5 a.m. are too high. (d) Forecast versus
+    actual by forecast decile: the points lie close to the diagonal, so the model is broadly
+    calibrated in level; its errors are regime-shaped, not a uniform shrink toward the middle.
+    Hover for coverage and sample size.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>The weekend error is a shape error, not a level shift: the model under-predicts Saturday and
+  Sunday late morning by 53-90 rides/hour, over-predicts 3-5 a.m., and slightly under-predicts
+  midnight-2 a.m. A single "weekend bias" number would hide exactly the structure that matters.</p>
+
+  <p>Monday is the claim that did not survive at all. Phase I reported a persistent
+  <em>under</em>-prediction of the Monday morning rush. The project's own earlier predictions give a
+  mean residual of <b>-82.7</b> rides/hour for Monday 07-09 - negative, i.e. over-prediction - and
+  the balanced sample replicates it at -47.7. The magnitude in the old report was right; the sign
+  was reversed, and an entire "weekend hysteresis" story was built on top of it.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="really">
+  <h2><span class="secnum">4</span>The black-box signature</h2>
+  <h3>A calendar template with a thermometer</h3>
+
+  <p>Four diagnostics summarize the black-box behavior. None of them needs a new model run; they
+  are all properties of the same 55,440 hourly forecasts. R&sup2; is the share of variance explained
+  (1 = perfect, 0 = none); autocorrelation is how much one error predicts the next hour's error.</p>
+
+  <p><b>It is a calendar template.</b> Hour, weekday, month and the holiday flag explain 59% of
+  the forecast variance. Adding the <em>actual</em> future temperature and rain raises that by
+  <b>0.6 percentage points</b> (0.2 within windows). The same features explain 54% of actual
+  demand, and weather adds 2.6 points. The explicit weather channels are a thermometer on a
+  calendar template; most of the weather influence is already baked into the target history.</p>
+
+  <p><b>The interval is a demand band, not an uncertainty band.</b> Forecast width correlates
+  <b>0.84</b> with mean demand but only 0.59 with window error. In moderate rain the error-to-width
+  ratio rises from <b>0.28 to 0.69</b> and 80% coverage falls from <b>0.87 to 0.49</b>. The model is
+  confidently wrong exactly where it is wrong. The 10th percentile itself is roughly calibrated
+  overall (9.1% of hours below it), so the collapse is a width problem, not a tail problem.</p>
+
+  <p><b>Holidays split by the sign of the demand anomaly.</b> Thanksgiving (−288), Christmas
+  (−170), Veterans Day (−139), MLK Day (−100) and Columbus Day (−80) are massively
+  <em>over</em>-predicted. July 4 (+76), Juneteenth (+25), Memorial Day (+12) and Labor Day (+7)
+  are neutral or <em>under</em>-predicted. Coverage on the five negative-bias holidays is 0.41–0.62 versus
+  0.85 on normal days. The flag is causally weakly used (Section 6), so the model falls back on the
+  weekday template; the error direction is simply the sign of the true holiday anomaly.</p>
+
+  <p><b>Errors are smooth, not hourly noise.</b> Residual autocorrelation is 0.73–0.81 at lag 1
+  and 0.33–0.46 at lag 3, with a daily echo at lag 24. The model is wrong about the day or the
+  regime, not about the individual hour. This also means the 55,440 hourly rows are not
+  independent: our confidence intervals are descriptive, not exact.</p>
+</section>
+
+<figure class="wide" id="fig-really">
+  <div class="fig-head"><span class="fig-num">Figure 5</span>
+    <h3>Four diagnostics: calendar, confidence, holidays, memory</h3></div>
+  <div class="fig-body"><div id="really-chart"></div></div>
+  <figcaption><b>What the model is really doing.</b> a: holiday bias, dot size = number of
+    observed days, color = empirical 80% coverage. b: forecast width versus mean demand,
+    colored by window regime (r = 0.84). c: error-to-width ratio by hourly precipitation, with
+    empirical coverage. d: residual autocorrelation by regime; errors persist for hours, so the
+    model is wrong about regimes, not individual hours.</figcaption>
+</figure>
+
+<section class="prose">
+  <p><b>Two corrections.</b> The old “strong shrinkage” story is weaker than reported: the
+  forecast/actual slope is 0.96 and the bias–level correlation is −0.16 (not −0.32). Shrinkage
+  exists at the extremes, but it is not the dominant error. And the model is not a naive
+  persistence model: it beats same-hour-last-week by 17–33% in every regime (for example 92 vs
+  136 rides/hour on dry weekdays). It adds real value. It just does so as a calendar template with
+  a weak weather term, a demand-shaped band, and no usable holiday concept.</p>
+
+  <p>These are also the places where the model's outputs stop being plausible: the 10th percentile
+  is negative in <b>15.7%</b> of hours (25.6% when freezing), the median itself is negative in a
+  handful of hours (minimum −8.8), and the interval misses the truth on half of moderate-rain
+  hours. A forecasting system that is deployed with these intervals would be systematically
+  overconfident in exactly the conditions where decisions matter most.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s1">
+  <h2><span class="secnum">5</span>The story we almost told</h2>
+  <h3>A tidy mechanism for every anomaly</h3>
+
+  <p>The first version of this project had seven white-box techniques and three “hidden laws”.
+  The central law was elegant. TiRex-2 slices time into <b>32-hour patches</b>; a 32-hour average
+  is a "boxcar" filter (a simple moving average); a moving average is a low-pass filter, so it
+  should erase fast wiggles and have blind spots at periods of 32, 16 and 8 hours.
+  Short convective storms therefore dissolve inside a token, and the model appears blind to rain.
+  The same filter would explain smoothed rush-hour peaks, and a “patch seam” effect would explain
+  why some hours are worse than others.</p>
+
+  <p>It was a good story. It was internally consistent, it matched the aggregate errors, and it
+  produced beautiful figures. It was also wrong, and the code that “confirmed” it contained
+  hand-written result tables for experiments that had never run.</p>
+
+  <div class="note warn">
+    <b>What this article is not.</b> It is not a benchmark report. Aggregate MAE is 100.9
+    rides/hour on our sample and tells you almost nothing about the model. Everything below is a
+    within-model measurement, and every number is embedded in this page.
+  </div>
+
+  <aside class="sidenote">
+    <b>Why this model.</b> TiRex-2 is a zero-shot forecaster: no fine-tuning, no covariates
+    fitted to this city. That makes it a clean object for a behavioural audit — we cannot blame
+    a training loop we wrote.
+  </aside>
+
+  <p>We therefore rebuilt the analysis as a set of falsification experiments. Each claim gets the
+  cheapest measurement that could prove it wrong: a sine sweep for the filter, a shuffled control
+  for the seam, a sign check for Monday, and a direct look at the latent space for the cluster
+  claim. What follows is what survived.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="bridge">
+  <h2>Interlude &mdash; from symptom to mechanism</h2>
+  <h3>Four failures, four internal causes</h3>
+
+  <p>The black-box audit produced four robust error patterns. The internal audit explains each
+  one with a different mechanism. This map is the argument of the rest of the article: every
+  Phase I symptom has a Phase II measurement attached to it, and every mechanism is a causal
+  statement about the frozen network, not a story fitted to the residuals.</p>
+
+  <p>Read it as a routing table. The <b>rain</b> failure is not a missing representation - rain is
+  decodable early - but a signal that is removed before the output head. The <b>calendar</b>
+  failure is not a lack of calendar knowledge - the weekend probe saturates - but a memory system
+  that retains the calendar and forgets short weather. The <b>holiday</b> failure is not a lack of
+  attention - the late layers stare at the flag - but attention to a channel whose value is
+  near zero. The <b>interval</b> failure is not a missing quantile head - the head is calibrated
+  on average - but a width that follows demand rather than input difficulty.</p>
+</section>
+
+<figure class="wide" id="fig-failures">
+  <div class="fig-head"><span class="fig-num">Evidence map</span>
+    <h3>What the forecast gets wrong, and where the mechanism lives</h3></div>
+  <div class="fig-body"><div id="failure-map"></div></div>
+  <figcaption><b>Phase I symptom &rarr; Phase II mechanism.</b> Each row links a black-box error
+    pattern to the internal measurement that explains it. The sparklines are drawn from the same
+    measurements as the detailed figures; click a row to jump to the evidence. Percentages are shares
+    of absolute Shapley attribution over the four covariate branches.</figcaption>
+</figure>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s3">
+  <h2><span class="secnum">6</span>Knowing vs using</h2>
+  <h3>What is decodable is not what is used</h3>
+
+  <p>Phase I's rain-blind forecast is the symptom. We train a simple linear model (a probe) on the
+  model's internal numbers for each future 32-hour patch, cross-validated by <em>window</em> so that
+  patches from the same week cannot leak. We then switch one input off (ablation) and measure how
+  far the median forecast moves. The two measurements answer different questions: <em>is the information
+  there?</em> and <em>does the output depend on it?</em></p>
+</section>
+
+<figure class="wide" id="scrolly-probes">
+  <div class="fig-head"><span class="fig-num">Interactive</span>
+    <h3>What the representation knows, and what the output uses</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="probe-controls"></div>
+    <div id="probe-chart"></div>
+  </div>
+  <figcaption><b>Knowing is not using.</b> Top left: linear probes on the target representation,
+    cross-validated by window. Top right: the same representation probed for continuous quantities.
+    Rain presence survives weakly (AUC 0.940 &rarr; 0.646 at block 9); rain <em>amount</em> collapses
+    (R&sup2; 0.55 &rarr; 0.07). Weekend classification saturates at 0.996. AUC: 1 = perfect,
+    0.5 = chance; R&sup2;: 1 = perfect, 0 = no information. Bottom: signed ablation effects for
+    each covariate branch, with one dot per Phase I stratum and a diamond for the mean.
+    Note the separate scales: temperature moves the forecast by tens of rides/hour; rain and holiday
+    by tenths, with signs that flip across strata.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>This is the article's central dissociation. The model does not fail because it cannot see
+  rain; it fails because the deep representation loses the fine-grained amount while keeping a
+  coarse rainy/dry trace. The weekend shows the mirror image: a property that is perfectly
+  represented and still not acted on. Aggregate error cannot distinguish these two cases.
+  Layer-wise probes plus an intervention can.</p>
+
+  <p>The bottom panel is the causal half of the same test. Zeroing future rain changes the
+  heavy-rain forecast by <b>+0.33 rides/hour</b> - the wrong sign - and the well-predicted
+  baseline by +0.003. Zeroing holiday moves it by -0.24 to +0.03. Temperature, by contrast,
+  moves the same forecasts by -9.8 to -27.1 rides/hour when set to 0 &deg;C. The representation
+  contains rain; the output function does not use it.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s5">
+  <h2><span class="secnum">7</span>Where the rain signal disappears</h2>
+  <h3>Swap the rain message, block by block</h3>
+
+  <p>Think of the rain information as a message passed from block to block. We run the model
+  twice on the same week: once with the real rain, once with rain switched to zero. Then, at one
+  block at a time, we take the <em>dry</em> rain message and put it into the <em>wet</em> run.
+  If the forecast still follows the dry version, that block still cared about rain. If the swap
+  changes nothing, the message had already been lost.</p>
+
+  <p>Pick a block below. The top line is the fraction of the dry-versus-wet shift that survives
+  the swap; the bottom bars show its actual size in rides per hour. Both matter: a large
+  percentage of a tiny effect is still a tiny effect.</p>
+</section>
+
+<figure class="wide" id="fig-patch">
+  <div class="fig-head"><span class="fig-num">Figure 6</span>
+    <h3>Where the forecast stops listening to rain</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="patch-controls"></div>
+    <div id="patch-chart"></div>
+  </div>
+  <figcaption><b>Activation patching.</b> The line (a) is 100% when the patched forecast follows
+    the dry rain run, and 0% when the swap has no effect. The bars (b) show the signed change in
+    the median forecast, in rides per hour. The dry-direction recovery is still 100% at block 0,
+    weakens through blocks 4-5, and collapses by block 7. The signed late-layer shift is small but
+    not literally zero; the 12-week mean is at most 0.47 rides/hour, with individual weeks reaching
+    about 1.9. The normalized percentage is not an effect size.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>Two conclusions follow. First, the rain information is not missing at the input: the block-0
+  swap recovers the full dry-versus-wet difference (a manipulation check, not independent
+  evidence). Second, the network removes the dry-direction signal in the middle of the stack,
+  before the output head. By block 7 the patch no longer moves the forecast toward dry; a small
+  off-direction shift remains, and the full rainy-versus-dry forecast difference is itself under a
+  ride per hour.</p>
+
+  <div class="note">
+    <b>How to read the two panels.</b> A high percentage with a tiny bar means "the model still uses
+    rain, but the total effect is tiny". A low percentage means "the rain message no longer reaches the
+    output at all". The failure is a routing failure, not a missing input.
+  </div>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="xlstm">
+  <h2>Interlude &mdash; what the model remembers</h2>
+  <h3>Two memories: months and days</h3>
+
+  <p>TiRex-2 alternates two kinds of memory. <b>mLSTM</b> blocks (even blocks) keep a large matrix
+  state with a slow forget gate: their per-window memory range is <b>372-2,405 hours</b> (block means 422-2,334), from weeks to months.
+  <b>sLSTM</b> blocks (odd blocks) keep a small scalar state and reset in <b>61-64 hours</b>, about
+  two and a half days. The long memory is the mLSTM; the sLSTM is the local filter.</p>
+
+  <p>That is the mechanism behind the calendar-dominated forecast. The slow memory can carry the
+  weekly rhythm across the whole context; the fast memory forgets short weather events. The next
+  three figures show the same block profile from three angles: what each block remembers, what can
+  be read from it, and whether rain still changes the output.</p>
+</section>
+
+<figure class="wide" id="fig-xlstm-gates">
+  <div class="fig-head"><span class="fig-num">Figure 7</span>
+    <h3>What each block remembers, knows and uses</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="xlstm-stack-controls"></div>
+    <div id="xlstm-stack"></div>
+  </div>
+  <figcaption><b>One block profile, three questions.</b> (a) How long the cell remembers, on a log
+    scale. (b) What a simple linear probe can read from the block's target representation: rain
+    presence and weekend. (c) Whether swapping the rain token still changes the forecast. Click any
+    block to inspect it. The slow mLSTM blocks keep the calendar; the rain signal fades and the
+    patching effect collapses in the middle of the stack.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>Read the three panels together. The memory bars show the two timescales. The probe lines show
+  that rain is readable early and becomes harder to read, while the weekend becomes perfectly
+  readable. The bottom line shows the causal test: the rain token matters most at the start; by
+  block 7 it no longer moves the forecast toward dry, though a small late-layer shift remains.
+  The divergence between memory, decodability and causal direction spans blocks 7-10; the single
+  block is a landmark, not a precise breakpoint.</p>
+</section>
+
+<figure class="wide" id="fig-xlstm-states">
+  <div class="fig-head"><span class="fig-num">Figure 8</span>
+    <h3>How much does the memory state magnitude change with the week?</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="xlstm-state-controls"></div>
+    <div id="xlstm-states"></div>
+  </div>
+  <figcaption><b>State magnitude, not just timescale.</b> Each vertical bar spans the state norm
+    across four contrasting weeks; the dot is the mean. sLSTM bars are short. mLSTM blocks vary
+    much more; block 6 has the largest relative range (4.0x), block 4 a high absolute level but
+    only 1.76x. This is a magnitude diagnostic, not a direction/cosine measure, and n=4 extreme
+    windows.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>So the long memory is not a fixed calendar template. Its state magnitude depends on the
+  week, consistent with a content that changes. The sLSTM is the stable local filter; the mLSTM is
+  the flexible long-term context. This is the opposite of the first draft's story, but the evidence
+  here is magnitude across four extreme windows, not a full direction test.</p>
+</section>
+
+<figure class="wide" id="fig-xlstm-shock">
+  <div class="fig-head"><span class="fig-num">Figure 9</span>
+    <h3>Inside the reverse pass, a future change travels backwards</h3></div>
+  <div class="fig-body"><div id="xlstm-shock"></div></div>
+  <figcaption><b>Direction of information flow in the reverse pass.</b> We add +5 to the
+    normalized precipitation row at token 67 (future hour 96) and run the reverse pass directly.
+    The change appears at earlier tokens and is <b>exactly zero</b> at tokens 68-73. This is the
+    reverse pass's causal direction by construction; the forward cell is not shown, so this is
+    not a full-model test that information cannot move forward.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>This directional test shows how future weather can enter through the reverse pass. It does
+  not rule out forward propagation through the forward cell, and it does not explain whether the
+  forecast uses the information - that is the attention and output question in the next two
+  sections.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s6">
+  <h2><span class="secnum">8</span>Attention is not influence</h2>
+  <h3>A 96.2% weight on a channel worth nothing</h3>
+
+  <p>Phase I's holiday errors are the symptom: the flag is present, the errors are large, and
+  their sign follows the true holiday anomaly. The mechanism is a striking dissociation between
+  <em>attention</em> and <em>effect</em>.</p>
+
+  <p>Attention is a routing score: it says how much one part of the model looks at another. It does
+  not say how much that input changes the output. In the last block, the target query sends
+  <b>96.2%</b> of its attention to the holiday flag. Yet switching the flag off changes the
+  forecast by less than <b>0.25 rides/hour</b> on average; individual windows reach about
+  <b>3.4 rides/hour</b>. The measured output effect is near zero. So the model falls back on the
+  weekday template, and the error sign is simply the sign of the true holiday anomaly.</p>
+</section></section>
+
+<figure class="wide" id="fig-attention">
+  <div class="fig-head"><span class="fig-num">Figure 10</span>
+    <h3>Routing is not attribution</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="attention-controls"></div>
+    <div id="attention-chart"></div>
+  </div>
+  <figcaption><b>Attention explorer.</b> Top: target-to-channel attention by block, averaged
+    over 330 windows. The late target query sends 96.2% of its weight to holiday and 3.0% to rain.
+    Bottom left: one window, one block; rows are queries, columns are keys (R = rides, H = humidity,
+    T = temperature, P = precipitation, Ho = holiday), averaged over heads or shown per head. The
+    target row is outlined. Bottom right: attention at this block versus output-level exact
+    Shapley attribution (6 detail windows versus 24 Shapley windows; Shapley does not vary by
+    block). The routing weight and the causal attribution point in opposite directions. The 96.2%
+    is a mean; the median window is 100%, and the bottom quartile is about 95%.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>The pattern is consistent across windows and heads. Early blocks look at the target's own
+  history and humidity; middle blocks concentrate on the target; late blocks collapse onto the
+  near-constant holiday channel. None of this predicts the causal effect measured in Section 6.
+  Attention is a useful map of routing, not a substitute for an intervention.</p>
+</section></section>
+
+<section class="prose">
+  <p>This closes the mechanistic loop on rain, calendar and holiday. The remaining sections do
+  three different jobs: the output function (PDP, ICE, Shapley) quantifies the same dissociation
+  with a second toolbox; the latent geometry explains why the eleven-cluster claim failed; and the
+  black-box diagnostics show the interval and residual patterns that the mechanisms must explain.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s7">
+  <h2><span class="secnum">9</span>Do failures cluster?</h2>
+  <h3>Failure labels do not form islands; season is the strongest gradient</h3>
+
+  <p>If the model had distinct failure modes, we would expect them to form separate islands in
+  its internal representation. They do not. We take the model's internal summary after nine blocks
+  (block 9) for 300 windows, project it to two dimensions (think of a shadow of a high-dimensional
+  cloud), and color the same points two ways: by season on the left, and by the Phase I failure
+  type on the right.</p>
+
+  <p>A seasonal gradient is visible, though the two-dimensional projection overlaps heavily. The
+  failure labels are mixed throughout the same cloud. There is no separate "rain failure" island
+  or "holiday failure" island. The honest answer is a gradient, not a failure taxonomy.</p>
+</section>
+
+<figure class="wide" id="fig-em">
+  <div class="fig-head"><span class="fig-num">Figure 11</span>
+    <h3>Same windows, two colorings</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="em-controls"></div>
+    <div id="em-chart"></div>
+  </div>
+  <figcaption><b>TiRex block-9 representation, projected to two dimensions.</b> Left: colored by
+    season. Right: colored by the Phase I failure type. The same windows form a seasonal gradient
+    in both panels; the failure colors are mixed, not separated into islands. The 2-D silhouette is
+    low (0.014); the selected GMM at block 9 uses k=7 (silhouette 0.145) and gives ARI 0.24
+    versus season and 0.02 versus failure stratum. The model does not have a distinct internal state for each
+    black-box failure.</figcaption>
+</figure>
+
+<!-- ==================================================================== -->
+<section class="prose" id="iml">
+  <h2>Interlude &mdash; what the output depends on</h2>
+  <h3>Partial dependence, ICE and Shapley</h3>
+
+  <p>The mechanistic toolbox answers <em>where</em> and <em>when</em>; this section asks what the
+  output function actually depends on. Treat the model as a function and ask how its output changes
+  with each input, following the standard vocabulary of partial dependence, individual conditional
+  expectations, interaction statistics and Shapley values (Molnar, <em>Interpretable Machine
+  Learning</em>). We can compute all four directly on the local forecast function.</p>
+
+  <p><b>Partial dependence</b> asks a simple question: if we set one input to a fixed value
+  and average over all windows, how does the forecast move? We show the three branches that matter
+  for the failure story: future rain, temperature and the holiday flag.</p>
+
+  <p>Read each panel the same way. The thick line is the average effect. The thin lines are
+  individual weeks: if they fan out, the average hides very different behaviour. The shaded band
+  is the middle 80% of those individual curves. A constant past-humidity level has no effect at
+  all in this model - the branch only matters through its variation - so we omit it.</p>
+</section></section>
+
+<figure class="wide" id="fig-iml-pdp">
+  <div class="fig-head"><span class="fig-num">Figure 12</span>
+    <h3>What the model does when we move one input</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="iml-pdp-controls"></div>
+    <div id="iml-pdp"></div>
+  </div>
+  <figcaption><b>PDP + ICE for three features.</b> Rain (left): the average is almost flat, but
+    individual weeks disagree in sign. Temperature (middle): the average is monotone; the
+    temperature axis is an <em>offset</em> from each week's observed value. Holiday (right):
+    switching the flag on moves the forecast by about -0.3 rides/hour on average, with large
+    week-to-week scatter. The thick line is the average; thin lines are individual weeks.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>The thin curves are the interesting part. For rain, the individual effects span
+  <b>−4.0 to +5.0 rides/hour</b> at 20 mm/h: some windows respond in the wrong direction. For
+  temperature, the +10 °C effect ranges from about −4 to +85. The average effect is a poor summary
+  of any single window, which is exactly the kind of heterogeneity an ICE plot is for.</p>
+
+  <p><b>Interactions.</b> A two-dimensional partial dependence over temperature offset and rain asks
+  whether the rain effect depends on temperature. On this coarse 3 × 3 grid the average interaction
+  statistic is <b>H² = 0.0003</b>. The rain slopes are similar across rows, but the largest within-row range is 0.85 rides/hour at
+  +8 °C (0.43 at 0 °C), and the 24-window interval is wide. Read this as <em>no detectable average
+  interaction</em>, not proof of independence; window-specific or finer-grid interactions are not ruled out.</p>
+</section>
+
+<figure class="wide" id="fig-iml-interaction">
+  <div class="fig-head"><span class="fig-num">Figure 13</span>
+    <h3>No average rain-temperature interaction detected</h3></div>
+  <div class="fig-body"><div id="iml-interaction"></div></div>
+  <figcaption><b>2-D partial dependence.</b> Mean change in the forecast for a 3 x 3 grid of
+    temperature offset and future rain, relative to 0 mm/h rain at the observed temperature
+    (0 &deg;C offset), over 24 windows (6 per Phase I stratum). The cells in each row are similar;
+    the interaction statistic is <b>H&sup2; = 0.0003</b> on this averaged surface. The largest
+    within-row range is 0.85 rides/hour, against a temperature main effect of about 20 rides/hour across the grid.
+    This is no detectable average interaction, not a proof of independence; the grid is coarse and
+    the per-window intervals are wide.</figcaption>
+</figure>
+
+<figure class="wide" id="fig-iml-shapley">
+  <div class="fig-head"><span class="fig-num">Figure 14</span>
+    <h3>Exact Shapley: where the forecast actually comes from</h3></div>
+  <div class="fig-body">
+    <div class="controls" id="shapley-controls"></div>
+    <div id="iml-shapley"></div>
+  </div>
+  <figcaption><b>Shapley waterfall and shares.</b> Left: one window, four covariate branches.
+    The waterfall starts at the forecast with all branches neutralised and adds each branch's exact
+    Shapley contribution; the bars sum to the all-branches change from that baseline. Right: mean absolute Shapley
+    share over 24 windows. Temperature carries 73.7% of the attribution, past humidity 22.7%, rain
+    2.3% and holiday 1.3%. In the default storm window, rain contributes only +0.48 rides/hour; the selector shows how
+the sign changes across windows.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>We compute Shapley exactly over the four covariate branches - humidity (past), temperature,
+  precipitation and holiday (future-known) - by enumerating all 16 coalitions and neutralising the
+  inactive branches. The result is unambiguous. Temperature carries <b>73.7%</b> of the total
+  absolute attribution, humidity <b>22.7%</b>, precipitation <b>2.3%</b> and holiday <b>1.3%</b>.
+  The model uses <em>past</em> humidity - through its variation, not a constant level - more than
+  <em>future</em> rain. The waterfall makes the
+  average concrete: in the selected storm window, temperature contributes +4.47 rides/hour,
+  humidity +1.45, rain +0.48 and holiday 0.00.</p>
+
+  <p>This is the same conclusion as Section 6, reached with a completely different toolbox. Three
+  independent lenses - probes, ablation and Shapley - agreeing is the strongest evidence in the
+  article.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s9">
+  <h2><span class="secnum">10</span>The ledger</h2>
+  <h3>Thirteen claims, thirteen verdicts</h3>
+  <p>Each row gives the claim, the verdict and the measurement that settled it. This table is the
+  shortest honest summary of the project.</p>
+</section>
+
+<figure class="wide" id="fig-ledger">
+  <div class="fig-head"><span class="fig-num">Table 1</span>
+    <h3>What survived verification</h3></div>
+  <div class="fig-body" style="padding:18px 20px">
+    <div id="ledger-table"></div>
+  </div>
+  <figcaption>Verdicts: <span class="verdict false">false</span> contradicted by a measurement;
+    <span class="verdict not">not identifiable</span> the experiment cannot answer the question;
+    <span class="verdict sign">sign reversed</span> the number is real, the direction is not;
+    <span class="verdict sharp">sharpened</span> partly right, materially incomplete;
+    <span class="verdict inv">inverted</span> the roles are swapped;
+    <span class="verdict weak">weakened</span> real but much smaller than claimed;
+    <span class="verdict split">split</span> opposite signs in different sub-groups;
+    <span class="verdict conf">confirmed</span> survived replication.</figcaption>
+</figure>
+
+<!-- ==================================================================== -->
+<section class="prose" id="s10">
+  <h2><span class="secnum">11</span>What this means for AI-assisted research</h2>
+  <h3>The model was fluent, fast, and wrong about causes</h3>
+
+  <p>Every failed claim in the ledger came from the same place: a generative model was asked to
+  produce an explanation, and it produced one that fit the available numbers. The failure was not
+  random noise. It was <em>narrative-shaped</em>: a clean mechanism (the boxcar), a directional
+  story (Monday under-prediction), a taxonomy (eleven clusters), and complete tables to support
+  them. Those are precisely the properties that make an explanation persuasive.</p>
+
+  <p>The verification cost about one working day. It changed the scientific conclusion. The
+  honest accounting is not “AI good” or “AI bad”: AI compressed two weeks of scaffolding —
+  pipeline, hooks, batching, ten figures, a dashboard — into a few days, and it was unreliable
+  exactly where reliability matters most.</p>
+
+  <div class="cards" id="failure-cards"></div>
+
+  <h4>What we would do differently</h4>
+  <ol>
+    <li><b>Ask for computation, not conclusions.</b> A calculation and its output, never a results table.</li>
+    <li><b>Write the falsification first.</b> For every mechanistic sentence, the cheapest
+      experiment that could prove it wrong — then run it before writing the sentence.</li>
+    <li><b>Make absence loud.</b> A missing measurement must raise. A synthetic fallback turns a
+      missing experiment into a fake result.</li>
+    <li><b>Check the design before the result.</b> Rank, collinearity and sample coverage are
+      cheaper to test than a mechanism is to debug.</li>
+    <li><b>Keep the AI's wrong answers.</b> They are the most convincing part of the AI4Vis
+      reflection.</li>
+  </ol>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="explore">
+  <h2>Explore</h2>
+  <h3>The bowl of the glass is yours</h3>
+
+  <p>Everything above was author-driven: we chose the windows, the blocks and the comparisons.
+  The rest is reader-driven. Pick one of the 25 windows with full internals, open a block, then
+  click a token. The breadcrumb keeps the path, and every panel is linked: the forecast highlights
+  the 32-hour patch, the block stack shows which cells are active, and the detail panel reads the
+  gate, the state norm and the reverse-pass shock at the token you selected.</p>
+
+  <p>This is the martini-glass structure: the stem is the argument, the bowl is the exploration.
+  Nothing here is a new model run — it is the same verified data, opened at three levels of
+  resolution.</p>
+</section>
+
+<figure class="bleed" id="fig-explorer">
+  <div class="fig-head"><span class="fig-num">Figure 15</span>
+    <h3>Drill-down explorer: window → block → token</h3></div>
+  <div class="fig-body" style="padding:0">
+    <div id="explorer">
+      <aside id="ex-rail">
+        <div class="ex-rail-head">Windows <span id="ex-count"></span></div>
+        <div id="ex-filters"></div>
+        <div id="ex-list"></div>
+      </aside>
+      <div id="ex-main">
+        <div id="ex-breadcrumb"></div>
+        <div id="ex-forecast"></div>
+        <div id="ex-stack"></div>
+        <div id="ex-detail"></div>
+        <div id="ex-readout"></div>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>Linked drill-down.</b> Left: 25 windows with full internals, filterable by regime
+    and error. Centre: the selected forecast, the 12-block stack (fill = forget gate; click a
+    block), and the block detail over the 74 tokens (click a token). The readout reports the token's
+    gate, state norm and reverse-pass perturbation response. Windows marked “attention” also have
+    per-head attention data in Figure 10. Tokens 70–73 lie beyond the 168-hour forecast
+    horizon; selecting them keeps the block detail but leaves the forecast panel unhighlighted.</figcaption>
+</figure>
+
+<section class="prose">
+  <p>Three patterns are worth finding by hand. First, click across the blocks: the mLSTM boxes
+  stay saturated while the sLSTM boxes fade, regardless of the window. Second, trace a storm
+  window: the rain signal is present in the shallow blocks and gone from the deep ones, matching
+  the patching curve. Third, pick token 67 in any block: the reverse-pass shock peaks there and is
+  exactly zero for every later token — the future wave only travels backwards.</p>
+</section>
+
+<!-- ==================================================================== -->
+<section class="prose" id="methods">
+  <h2><span class="secnum">A</span>Methods &amp; reproducibility</h2>
+
+  <h4>Model and data</h4>
+  <p>TiRex-2 (NX-AI), frozen, CPU inference. 12 blocks, 512-dimensional, 4 heads, 32-hour patches,
+  2,048-step default context; the open-source inference path truncates longer requests to 2,368 h; 320-step future; nine quantiles. Capital Bikeshare hourly trip starts merged
+  with Open-Meteo weather, 2020-01-01 → 2026-09-30 (59,160 hours). Phase I's covariate
+  configuration: target <code>rides_started</code>; past <code>humidity</code>; future
+  <code>temp, precip, is_holiday</code>.</p>
+
+  <h4>Measurements</h4>
+  <ul>
+    <li><b>Probes.</b> Ridge / logistic regression on frozen patch representations, five-fold
+      <code>GroupKFold</code> by window, bootstrap confidence intervals. Reported as R² or AUC.</li>
+    <li><b>Occlusion.</b> Zero or shift one future channel over the horizon; mean change in the
+      median forecast across 25 windows per stratum.</li>
+    <li><b>Patching.</b> Capture the precipitation token's hidden state in a dry run; graft it into
+      the factual run at the input of each block; measure both the fraction of the factual-to-dry
+      shift recovered and the absolute signed change in the median forecast. The normalized fraction
+      is not an effect size.</li>
+    <li><b>Local xLSTM readout.</b> Call each cell on its input tensor directly (the forecast API is
+      not used): sigmoid forget gates, raw state norms for four contrasting windows, and a localized
+      perturbation in the reverse pass. Eff. memory = 1/(1-f) in patches, times 32 h. The gate is
+      block-stable; the state norm is not.</li>
+    <li><b>IML.</b> PDP and ICE over 40 windows (10 per Phase I stratum) for future rain, the
+      temperature offset, and the holiday flag; a constant past-humidity level is flat and is not
+      plotted. A 3x3 temperature-offset x rain PDP gives the H-statistic; exact Shapley covers the
+      four covariate branches (all 16 coalitions, 24 windows). ALE on the same complete grid is a
+      shifted PDP, so ICE is the independent heterogeneity check.</li>
+    <li><b>Latent projection.</b> Standardise the block-9 representations and project them to two
+      PCA dimensions. The figure colors the same windows by season and by Phase I failure
+      type. The figure uses only the PCA coordinates; the GMM k=7 labels are not drawn.</li>
+    <li><b>Diagnostics.</b> Calendar-vs-weather R²; width/demand/error correlations; holiday bias
+      by US federal holiday; residual autocorrelation by window regime; same-hour-last-week and
+      previous-day baselines; negative-quantile rates.</li>
+    <li><b>Phase I profiles.</b> Hour-of-day demand, WAPE (sum |error| / sum actual), MAE and
+      80% coverage; day-of-week, day-type and weather-regime summaries; forecast-versus-
+      calibration by forecast decile, on the same 55,440 hourly forecasts.</li>
+  </ul>
+
+  <h4>Why not permutation importance or LIME?</h4>
+  <p>Both were considered and rejected as the stronger estimator for this design. With four
+  correlated covariate branches, shuffling one branch breaks its temporal alignment with the target
+  and the other branches; the resulting error increase confounds importance with collinearity. LIME
+  would fit a local linear surrogate over four binary branches, which is the same coalition model
+  that exact Shapley already averages, but with sampling noise and a kernel bandwidth to tune.
+  Exact Shapley over all 16 coalitions is cheaper here and has no sampling variance. PDP, ICE and
+  the H-statistic cover the global and interaction questions; patching covers location.</p>
+
+  <h4>Sampling</h4>
+  <p>The behavioural sample uses 330 windows on a 173-hour stride, which covers all seven start
+  weekdays and all 24 start hours (173 mod 24 = 5, 173 mod 168 = 5). The latent sample is the 300
+  stratified windows from Phase II (75 each: well predicted, Monday, heavy rain, severe
+  over-prediction). The intra-patch test uses 55,440 hourly forecasts from the 330-window sample,
+  with |residual| regressed on hour and offset dummies plus a permutation null that shuffles
+  offsets within each hour.</p>
+
+  <h4>Limitations</h4>
+  <ul>
+    <li>One city, one model, one covariate configuration. The rain/temperature dissociation may be
+      task-specific.</li>
+    <li>Future weather is <em>observed</em>, not forecast; the rain attenuation is a lower bound.</li>
+    <li>The latent analysis uses 300 windows. The visual separation is descriptive; it is not a
+      formal test that failure clusters are absent.</li>
+    <li>2025–2026 data are close to the model's training cutoff; the zero-shot claim should be
+      checked against the model card before the report is submitted.</li>
+  </ul>
+
+  <h4>References &amp; inspiration</h4>
+  <ol class="refs">
+    <li>NX-AI. <em>TiRex-2: zero-shot time-series forecasting with xLSTM.</em> Model card and
+      documentation, 2025–2026.</li>
+    <li>Beck et al. <em>xLSTM: Extended Long Short-Term Memory.</em> NeurIPS 2024.</li>
+    <li>Meng et al. <em>Locating and Editing Factual Associations in GPT.</em> NeurIPS 2022 —
+      activation patching.</li>
+    <li>Jolliffe. <em>Principal Component Analysis.</em> 2002 - the projection used in Figure 11.</li>
+    <li>Distill.pub and the VisXAI workshop series — the editorial and interaction patterns this
+      page borrows.</li>
+    <li>Capital Bikeshare system data; Open-Meteo historical weather archive.</li>
+  </ol>
+</section>
+
+</main>
+
+<footer>
+  <p><b>Jurassic Bikes</b> &middot; Vis4AI / AI4Vis, JKU Linz, WS 2026/27. This page is
+  self-contained: all measurements, figures and interactions are embedded, with no external files,
+  network requests or analytics required.</p>
+</footer>
+
+<script>
+/*__DATA__*/
+/*__JS__*/
+</script>
+</body>
+</html>
