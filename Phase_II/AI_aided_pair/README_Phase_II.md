@@ -57,3 +57,4 @@ Open the generated HTML article in a browser. The page is self-contained: no ser
 - CPU runs are deterministic for a fixed environment and seed; GPU fast mode is not bitwise deterministic.
 - GPU is used for the core forecast stage. The deep-analysis stages default to CPU; the IML stage can use `--device cuda`. The CPU core path is slower but portable.
 - The article rebuild requires the generated measurements and profiles; run `python phase1_visuals.py` once if they are missing.
+- The article/code does not include visualizations analyzing the rain covariate in isolation, as preliminary tests showed it had a negligible effect on the predictions.
