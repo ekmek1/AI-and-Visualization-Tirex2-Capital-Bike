@@ -4,9 +4,6 @@ phase2_core_pipeline.py
 
 Standalone Phase II TiRex-2 core pipeline.
 
-The pipeline now owns the artifact creation chain instead of assuming that
-Stage 1/Stage 3 parquets/NPZ files already exist:
-
     Stage 1: rolling forecasts / 9 quantiles
     Stage 2: architecture inspection artifacts
     Stage 3: frozen backbone embeddings / attention / UMAP / 300-window metadata
