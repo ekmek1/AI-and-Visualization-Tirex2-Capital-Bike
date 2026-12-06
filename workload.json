@@ -1,0 +1,26 @@
+{
+    "team_name": "Jurassic Bikes",
+    "students": [
+        {
+            "first_name": "İlknur",
+            "last_name": "Ulaş",
+            "workload": 0.25
+        },
+        {
+            "first_name": "David",
+            "last_name": "Kopper",
+            "workload": 0.15
+        },
+
+        {
+            "first_name": "Deniz",
+            "last_name": "Ekmekcioglu",
+            "workload": 0.6
+        },
+        {
+            "first_name": "Hassan",
+            "last_name": "Ali",
+            "workload": 0
+        }
+    ]
+} 
