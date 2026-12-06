@@ -2,11 +2,7 @@
 """
 phase2_deep_analysis.py
 =======================
-Real, reproducible Phase II measurements for NX-AI/TiRex-2, meant to replace
-every hard-coded number that is currently baked into phase2_visualizations.py.
 
-Nothing here is simulated. Each stage either reads an existing artifact or runs
-the frozen model and writes a CSV/parquet that a figure can consume.
 
 Stages
 ------
