@@ -1,0 +1,33 @@
+{
+    "team_name": "Jurassic Bikes",
+    "students": [
+        {
+            "student_id": "k12515085",
+            "first_name": "İlknur",
+            "last_name": "Ulaş",
+            "email": "gezer.ilknur@gmail.com",
+            "github_user": "Ilknur-Gezer"
+        },
+        {
+            "student_id": "k11942043",
+            "first_name": "David",
+            "last_name": "Kopper",
+            "email": "davidkopper@gmx.net",
+            "github_user": "dakoppa"
+        },
+        {
+            "student_id": "k11908401",
+            "first_name": "Deniz",
+            "last_name": "Ekmekcioglu",
+            "email": "deniz0815@gmail.com",
+            "github_user": "ekmek1"
+        },
+        {
+            "student_id": "k12403856",
+            "first_name": "Hassan",
+            "last_name": "Ali",
+            "email": "",
+            "github_user": ""
+        }
+    ]
+}
