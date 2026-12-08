@@ -77,6 +77,7 @@ The human-only Phase II pair asks: do windows with similar internal representati
 ├── data_generation.py                     ← builds capital_hourly.csv from Capital Bikeshare + Open-Meteo
 ├── ai_reflections_midpoint.md             ← Phase I AI reflection
 ├── ai_reflections_final.md                ← Phase II AI reflection
+├── Final_Presentation.pdf                 ← Slide deck for the final presentation
 │
 ├── ai-interactions/
 │   ├── Jurassic_Bikes_Phase_I_AI_interaction.md            ← Phase I AI interactions
