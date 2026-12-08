@@ -1,5 +1,5 @@
 # AI reflections
-AI-aided pair:
+Phase II AI-aided pair:
 Deniz Ekmekcioglu, k11908401 | 
 XXX Hassan Ali, k12403856 XXX
 
